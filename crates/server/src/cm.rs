@@ -4,7 +4,7 @@
 //! one `merge`, so upstream's changes keep merging in easily.
 
 use axum::extract::{Path as UrlPath, Query, State};
-use axum::routing::get;
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use conductor_core::cm::{Screen, MAX_HISTORY};
 use serde::Deserialize;
@@ -13,11 +13,19 @@ use crate::error::ApiError;
 use crate::routes::{blocking, our_window, screen_of, window_gone, Shared};
 use crate::tmux::Tmux;
 
+mod clients;
+mod security;
+
 pub(crate) fn routes() -> Router<Shared> {
-    Router::new().route(
-        "/v1/cm/accounts/{name}/windows/{window}/screen",
-        get(window_screen),
-    )
+    Router::new()
+        .route(
+            "/v1/cm/accounts/{name}/windows/{window}/screen",
+            get(window_screen),
+        )
+        .route("/v1/cm/security", get(security::security))
+        .route("/v1/cm/clients", get(clients::list))
+        .route("/v1/cm/clients/{id}", delete(clients::revoke))
+        .route("/v1/cm/pairing", post(clients::pairing))
 }
 
 #[derive(Deserialize)]

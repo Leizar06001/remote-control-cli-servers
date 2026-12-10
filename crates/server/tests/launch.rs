@@ -1088,3 +1088,171 @@ async fn cm_shows_a_window_with_its_colors() {
         .unwrap();
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 }
+
+/// Claude Manager's fork: how the machine is set up, as the app shows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_says_how_the_machine_is_set_up() {
+    let server = start().await;
+    let response = server.get("/v1/cm/security").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let security: conductor_core::cm::Security = response.json().await.unwrap();
+    assert_eq!(security.server_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(security.listen, "127.0.0.1:0");
+    assert_eq!(security.mode, "ssh", "it listens on this machine alone");
+    assert!(security.allow_from.contains(&"100.64.0.0/10".to_owned()));
+    let uid = Command::new("id").arg("-u").output().unwrap().stdout;
+    assert_eq!(
+        security.uid.to_string(),
+        String::from_utf8_lossy(&uid).trim()
+    );
+    assert!(!security.user.is_empty());
+    assert!(security.uid != 0 || security.sudo, "root can become root");
+}
+
+/// Claude Manager's fork: the computers paired with the server, from the
+/// app: listed, a new one paired with a code, and revoked.
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_lists_pairs_and_revokes_computers() {
+    use conductor_core::cm::{PairedClient, PairingCode};
+
+    let server = start().await;
+    let listed = |token: String| {
+        let request = server
+            .client()
+            .get(format!("{}/v1/cm/clients", server.base))
+            .bearer_auth(token);
+        async move { request.send().await.unwrap() }
+    };
+    let clients: Vec<PairedClient> = listed(server.token.clone()).await.json().await.unwrap();
+    assert_eq!(clients.len(), 1);
+    assert_eq!(
+        (clients[0].name.as_str(), clients[0].this_one),
+        ("test", true)
+    );
+    assert!(chrono::DateTime::parse_from_rfc3339(&clients[0].paired_at).is_ok());
+    let me = clients[0].id.clone();
+
+    let response = server
+        .post("/v1/cm/pairing", serde_json::json!({"label": "Laptop"}))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let issued: PairingCode = response.json().await.unwrap();
+    assert!(issued.code.starts_with("aip1."), "{}", issued.code);
+    let code = conductor_core::pairing::decode(&issued.code).unwrap();
+    assert_eq!(code.hosts, issued.addresses);
+    assert_eq!(
+        issued.addresses,
+        ["127.0.0.1:0"],
+        "listening on this machine alone, as `pair` says"
+    );
+    assert_eq!(code.fp, server.fingerprint);
+    assert_eq!(
+        issued.fingerprint,
+        conductor_core::pairing::display_fingerprint(&server.fingerprint)
+    );
+    let left = chrono::DateTime::parse_from_rfc3339(&issued.expires_at)
+        .unwrap()
+        .signed_duration_since(chrono::Utc::now());
+    assert!(
+        left > chrono::Duration::minutes(9) && left <= chrono::Duration::minutes(10),
+        "{left}"
+    );
+
+    // Redeemed, as the app does with a code pasted in.
+    let paired: conductor_core::api::PairResponse = server
+        .client()
+        .post(format!("{}/v1/pair", server.base))
+        .json(&serde_json::json!({"secret": code.secret, "clientName": "laptop.local"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let clients: Vec<PairedClient> = listed(server.token.clone()).await.json().await.unwrap();
+    assert_eq!(clients.len(), 2);
+    let laptop = clients.iter().find(|client| !client.this_one).unwrap();
+    assert_eq!(
+        (laptop.id.as_str(), laptop.name.as_str()),
+        (paired.client_id.as_str(), "Laptop")
+    );
+    let theirs: Vec<PairedClient> = listed(paired.token.clone()).await.json().await.unwrap();
+    assert!(theirs
+        .iter()
+        .any(|client| client.id == paired.client_id && client.this_one));
+
+    let revoke = |id: String| {
+        let request = server
+            .client()
+            .delete(format!("{}/v1/cm/clients/{id}", server.base))
+            .bearer_auth(&server.token);
+        async move { request.send().await.unwrap() }
+    };
+    assert_eq!(
+        revoke("no-such-client".into()).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let refused = revoke(me.clone()).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let error: ErrorBody = refused.json().await.unwrap();
+    assert!(
+        error.error.message.contains("/v1/clients/self"),
+        "{error:?}"
+    );
+    assert_eq!(
+        revoke(paired.client_id.clone()).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let clients: Vec<PairedClient> = listed(server.token.clone()).await.json().await.unwrap();
+    assert_eq!(
+        clients
+            .iter()
+            .map(|client| client.id.as_str())
+            .collect::<Vec<_>>(),
+        [me]
+    );
+    assert_eq!(
+        listed(paired.token).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A code without a label, the body left out; labels `pair` wouldn't take.
+    let bare = server
+        .client()
+        .post(format!("{}/v1/cm/pairing", server.base))
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bare.status(), StatusCode::OK);
+    for label in ["x".repeat(65), "two\nlines".into()] {
+        let response = server
+            .post("/v1/cm/pairing", serde_json::json!({ "label": label }))
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{label:?}");
+    }
+}
+
+/// Claude Manager's fork: its routes about the machine and its clients want
+/// the token too.
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_machine_and_client_routes_need_the_token() {
+    let server = start().await;
+    let client = server.client();
+    for request in [
+        client.get(format!("{}/v1/cm/security", server.base)),
+        client.get(format!("{}/v1/cm/clients", server.base)),
+        client.delete(format!("{}/v1/cm/clients/some-id", server.base)),
+        client
+            .post(format!("{}/v1/cm/pairing", server.base))
+            .json(&serde_json::json!({})),
+    ] {
+        let response = request.send().await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{}",
+            response.url()
+        );
+    }
+}
