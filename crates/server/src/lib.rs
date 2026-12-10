@@ -9,6 +9,7 @@
 pub mod accounts;
 pub mod agents;
 pub mod certs;
+pub mod cm;
 pub mod config;
 pub mod dirs;
 pub mod error;

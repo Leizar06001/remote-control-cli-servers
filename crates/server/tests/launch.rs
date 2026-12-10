@@ -1021,3 +1021,70 @@ async fn finds_a_remote_control_server_in_the_process_table_and_stops_it() {
         .unwrap();
     assert!(after.is_empty(), "stopped: {after:?}");
 }
+
+/// Claude Manager's fork: a window through its own route, colors and
+/// scrollback included, kept to the same windows and the same token.
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_shows_a_window_with_its_colors() {
+    if !tmux_installed() {
+        eprintln!("skipped: tmux isn't installed");
+        return;
+    }
+    let server = start().await;
+    let risky = server.root.join("risky");
+    write(&risky.join(".untrusted"), "");
+    write(&risky.join(".preapproved"), "");
+    let waiting: LaunchResult = server
+        .post(
+            "/v1/accounts/work/sessions",
+            serde_json::json!({"cwd": risky.display().to_string(), "trustFolder": true}),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    let window = &waiting.window.window_id;
+    let plain: WindowScreen = server
+        .get(&format!("/v1/accounts/work/windows/{window}/screen"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let path = format!("/v1/cm/accounts/work/windows/{window}/screen");
+    let colored: conductor_core::cm::Screen = server
+        .get(&format!("{path}?history=50"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(colored.text.contains("Yes, I trust this folder"));
+    assert_eq!((colored.width, colored.height), (plain.width, plain.height));
+    assert!(colored.history <= 50);
+    assert_eq!(
+        server
+            .get(&format!("{path}?history=999999999"))
+            .await
+            .status(),
+        StatusCode::OK,
+        "more than the most is the most"
+    );
+
+    fs::create_dir_all(server.root.join(".claude-accounts/other")).unwrap();
+    for other in [
+        format!("/v1/cm/accounts/other/windows/{window}/screen"),
+        "/v1/cm/accounts/work/windows/@99999/screen".to_owned(),
+    ] {
+        assert_eq!(
+            server.get(&other).await.status(),
+            StatusCode::NOT_FOUND,
+            "{other}"
+        );
+    }
+    let anonymous = server
+        .client()
+        .get(format!("{}{path}", server.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+}

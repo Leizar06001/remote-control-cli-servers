@@ -9,6 +9,7 @@
 pub mod account;
 pub mod api;
 pub mod child;
+pub mod cm;
 pub mod pairing;
 pub mod registry;
 #[cfg(feature = "tls")]

@@ -65,7 +65,7 @@ impl Tmux {
             .map_err(|err| TmuxError(format!("could not run tmux: {err}")))
     }
 
-    fn run_ok(&self, args: &[&str]) -> Result<String, TmuxError> {
+    pub(crate) fn run_ok(&self, args: &[&str]) -> Result<String, TmuxError> {
         let output = self.run(args)?;
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())

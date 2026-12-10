@@ -113,7 +113,7 @@ fn peer_ip(request: &Request) -> IpAddr {
         .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
 }
 
-type Shared = Arc<ServerState>;
+pub(crate) type Shared = Arc<ServerState>;
 
 pub fn router(state: Shared) -> Router {
     let authenticated = Router::new()
@@ -186,6 +186,8 @@ pub fn router(state: Shared) -> Router {
         )
         .route("/v1/fs/dirs", get(list_dirs))
         .route("/v1/clients/self", delete(unpair))
+        // Claude Manager's fork: its own routes, behind the same token.
+        .merge(crate::cm::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .route("/v1/ping", get(ping))
@@ -239,7 +241,7 @@ async fn require_token(State(state): State<Shared>, mut request: Request, next: 
 }
 
 /// Run blocking work (files, subprocesses) off the async threads.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(work)
@@ -1630,7 +1632,7 @@ const MAX_TYPED: usize = 2000;
 
 /// A window this server opened for `account`. Anything else (the user's
 /// own tmux windows, another account's) is "not found".
-fn our_window(
+pub(crate) fn our_window(
     state: &ServerState,
     account: &str,
     window: &str,
@@ -1649,7 +1651,7 @@ fn our_window(
     }
 }
 
-fn window_gone() -> ApiError {
+pub(crate) fn window_gone() -> ApiError {
     ApiError {
         status: StatusCode::NOT_FOUND,
         code: "window_gone",
@@ -1660,7 +1662,7 @@ fn window_gone() -> ApiError {
 /// What the window shows, and whether Claude in it has registered its
 /// session (its pane runs claude itself, so the registry file is named for
 /// the pane's pid).
-fn screen_of(
+pub(crate) fn screen_of(
     state: &ServerState,
     (window, account): &(tmux::Launched, accounts::AccountDir),
 ) -> Result<WindowScreen, ApiError> {
