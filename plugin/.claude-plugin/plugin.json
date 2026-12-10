@@ -1,7 +1,7 @@
 {
   "name": "remote-control-cli-servers",
   "displayName": "Remote Control CLI Servers",
-  "version": "0.11.0-cm.3",
+  "version": "0.11.0-cm.4",
   "description": "Your Linux hosts' Claude Code accounts and sessions, in a Claude Code pane",
   "author": {
     "name": "Marcus Adolfsson"
