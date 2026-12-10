@@ -122,6 +122,7 @@ struct File {
     tmux_socket: Option<String>,
     claude_path: Option<String>,
     folder_roots: Option<Vec<String>>,
+    activity_hooks: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +146,12 @@ pub struct Config {
     /// Folders a client may browse and start sessions in.
     pub folder_roots: Vec<PathBuf>,
     pub home: PathBuf,
+    /// Claude Manager's fork: sessions the server starts carry Claude
+    /// Manager's activity hooks (`--settings`), which record what Claude is
+    /// doing in `~/.claude-manager/state` for `GET /v1/cm/activity`, without
+    /// touching the account's `settings.json`. On unless
+    /// `activity_hooks = false`.
+    pub activity_hooks: bool,
 }
 
 impl Config {
@@ -229,6 +236,7 @@ impl Config {
                 .map(|root| expand_home(root, home))
                 .collect(),
             home: home.to_path_buf(),
+            activity_hooks: file.activity_hooks.unwrap_or(true),
         };
         if !config.listen.ip().is_loopback() && config.allow_from.is_empty() {
             return Err(io::Error::other(

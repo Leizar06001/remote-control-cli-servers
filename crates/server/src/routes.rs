@@ -821,6 +821,7 @@ async fn new_session(
                 remote_control_name,
                 resume: None,
                 trust_folder: request.trust_folder,
+                activity_hooks: crate::cm::hooks::home(&state.config),
             },
         );
         state.processes.changed(&account);
@@ -1144,6 +1145,7 @@ pub(crate) fn resume_held(
             remote_control_name,
             resume: Some(id.clone()),
             trust_folder,
+            activity_hooks: crate::cm::hooks::home(&state.config),
         },
     );
     state.processes.changed(account);

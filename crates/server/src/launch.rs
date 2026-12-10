@@ -50,6 +50,9 @@ pub struct Launch<'a> {
     /// `-r <id>`.
     pub resume: Option<String>,
     pub trust_folder: bool,
+    /// Claude Manager's fork: the home folder whose activity hooks the
+    /// session carries (`crate::cm::hooks`); `None` for none.
+    pub activity_hooks: Option<&'a Path>,
 }
 
 /// Pure: `name` with `suffix` after it in parentheses, "Deploy (atlas)",
@@ -124,8 +127,9 @@ pub fn start(tmux: &Tmux, launch: &Launch) -> Result<LaunchResult, ApiError> {
         eprintln!("could not mark {} set up: {err}", launch.account.name);
     }
     let cwd = launch.cwd.display().to_string();
+    let argv = crate::cm::hooks::for_launch(claude_argv(launch), launch.activity_hooks);
     let launched = tmux
-        .open_window(&launch.window_name, &cwd, &claude_argv(launch))
+        .open_window(&launch.window_name, &cwd, &argv)
         .map_err(ApiError::internal)?;
     let _ = tmux.tag(
         &launched.window.window_id,
@@ -361,6 +365,7 @@ mod tests {
             remote_control_name: name.map(str::to_owned),
             resume: resume.map(str::to_owned),
             trust_folder: true,
+            activity_hooks: None,
         }
     }
 

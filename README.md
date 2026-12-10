@@ -20,6 +20,11 @@
 > [marcusadolfsson/remote-control-cli-servers](https://github.com/marcusadolfsson/remote-control-cli-servers),
 > by Marcus Adolfsson, MIT, and adds what Claude Manager needs, in its own routes. Its versions are
 > upstream's with a `-cm.N` suffix. Everything below is upstream's documentation.
+>
+> The fork's one setting of its own, in `config.toml`: `activity_hooks` (on unless set to `false`).
+> Sessions the server starts then carry Claude Manager's activity hooks through `--settings`, which
+> record what Claude is doing in `~/.claude-manager/state` (with the script they run,
+> `~/.claude-manager/hook.sh`), and the account's own `settings.json` is left alone.
 
 <table>
   <tr>

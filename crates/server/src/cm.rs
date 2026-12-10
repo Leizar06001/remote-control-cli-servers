@@ -4,7 +4,7 @@
 //! one `merge`, so upstream's changes keep merging in easily.
 
 use axum::extract::{Path as UrlPath, Query, State};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use conductor_core::cm::{Screen, MAX_HISTORY};
 use serde::Deserialize;
@@ -13,8 +13,14 @@ use crate::error::ApiError;
 use crate::routes::{blocking, our_window, screen_of, window_gone, Shared};
 use crate::tmux::Tmux;
 
+mod activity;
+mod claude_settings;
 mod clients;
+mod health;
+pub(crate) mod hooks;
+mod limits;
 mod security;
+mod usage;
 
 pub(crate) fn routes() -> Router<Shared> {
     Router::new()
@@ -26,6 +32,17 @@ pub(crate) fn routes() -> Router<Shared> {
         .route("/v1/cm/clients", get(clients::list))
         .route("/v1/cm/clients/{id}", delete(clients::revoke))
         .route("/v1/cm/pairing", post(clients::pairing))
+        // What Claude Manager ran over ssh before: usage, limits, health,
+        // Claude's settings, and what Claude is doing.
+        .route("/v1/cm/usage", get(usage::usage))
+        .route("/v1/cm/limits", get(limits::limits))
+        .route("/v1/cm/health", get(health::health))
+        .route(
+            "/v1/cm/claude-settings",
+            get(claude_settings::get).put(claude_settings::set),
+        )
+        .route("/v1/cm/claude-settings/hooks", put(claude_settings::hooks))
+        .route("/v1/cm/activity", get(activity::activity))
 }
 
 #[derive(Deserialize)]

@@ -36,6 +36,8 @@ const FAKE_CLAUDE: &str = r#"#!/bin/bash
 if [ "$1" = "auth" ] && [ "$2" = "logout" ]; then rm -f "$CLAUDE_CONFIG_DIR/.credentials.json"; exit 0; fi
 # Answered at once, as the real one does: they're asked before a session starts.
 if [ "$1" = "--version" ]; then echo "2.1.0 (Claude Code)"; exit 0; fi
+# Claude Manager's fork: its live sessions, as agents.json says, else none.
+if [ "$1" = "agents" ]; then cat "$CLAUDE_CONFIG_DIR/agents.json" 2>/dev/null || echo '[]'; exit 0; fi
 if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
   if [ -e "$CLAUDE_CONFIG_DIR/.credentials.json" ]; then echo '{"loggedIn":true}'; else echo '{"loggedIn":false}'; fi
   exit 0
@@ -1255,4 +1257,506 @@ async fn cm_machine_and_client_routes_need_the_token() {
             response.url()
         );
     }
+}
+
+/// Claude Manager's fork: a `PUT` with the token.
+async fn put(server: &Box, path: &str, body: serde_json::Value) -> reqwest::Response {
+    server
+        .client()
+        .put(format!("{}{path}", server.base))
+        .bearer_auth(&server.token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// A reply in a transcript, as Claude Code writes one, with its usage.
+fn reply_line(id: &str, stamp: &str, cwd: &Path, counts: [u64; 4]) -> String {
+    serde_json::json!({
+        "type": "assistant",
+        "timestamp": stamp,
+        "requestId": format!("req_{id}"),
+        "cwd": cwd.display().to_string(),
+        "message": {
+            "id": id,
+            "model": "claude-opus-5-5",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "done"}],
+            "usage": {
+                "input_tokens": counts[0],
+                "output_tokens": counts[1],
+                "cache_creation_input_tokens": counts[2],
+                "cache_read_input_tokens": counts[3]
+            }
+        }
+    })
+    .to_string()
+}
+
+/// Claude Manager's fork: the tokens each account used, from its
+/// transcripts, a streamed reply once and a subagent's for its session.
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_adds_up_the_tokens_used() {
+    use conductor_core::cm::UsageReport;
+
+    let server = start().await;
+    let now = chrono::Utc::now();
+    let stamp = |minutes_ago: i64| {
+        (now - chrono::Duration::minutes(minutes_ago))
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string()
+    };
+    let cwd = server.root.join("code");
+    let session = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    let project = server.account().join("projects/-code");
+    write(
+        &project.join(format!("{session}.jsonl")),
+        &[
+            reply_line("msg_1", &stamp(30), &cwd, [10, 5, 100, 1000]),
+            reply_line("msg_1", &stamp(30), &cwd, [10, 5, 100, 1000]),
+            reply_line("msg_2", &stamp(20), &cwd, [1, 2, 3, 4]),
+            // Days ago: past a 1-day cutoff.
+            reply_line("msg_0", &stamp(3 * 24 * 60), &cwd, [500, 0, 0, 0]),
+        ]
+        .join("\n"),
+    );
+    write(
+        &project.join(format!("{session}/subagents/agent-a1.jsonl")),
+        &reply_line("msg_3", &stamp(10), &cwd, [7, 7, 0, 0]),
+    );
+
+    let response = server.get("/v1/cm/usage?days=7").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let report: UsageReport = response.json().await.unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let work = &report.accounts["work"];
+    let row = work
+        .sessions
+        .iter()
+        .find(|row| row.0 == session)
+        .expect("the session counted");
+    assert_eq!(
+        (row.1.as_deref(), row.3, row.4, row.5, row.6, row.7),
+        (cwd.to_str(), 518, 14, 103, 1004, 4)
+    );
+    assert_eq!(row.2, stamp(10), "its latest reply, the subagent's");
+    assert_eq!(
+        work.sessions.len(),
+        1,
+        "the harness's replies have no usage"
+    );
+    let replies: u64 = work.hours.iter().map(|hour| hour.6).sum();
+    assert_eq!(replies, 4);
+    assert!(work.hours.iter().all(|hour| hour.1 == "claude-opus-5-5"));
+
+    let day: UsageReport = server
+        .get("/v1/cm/usage?days=1")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(day.accounts["work"].sessions[0].3, 18, "not the old reply");
+    for days in ["0", "1000", "-5"] {
+        let response = server.get(&format!("/v1/cm/usage?days={days}")).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "days={days} is brought in range"
+        );
+    }
+    let default: UsageReport = server.get("/v1/cm/usage").await.json().await.unwrap();
+    assert_eq!(default.accounts["work"].sessions[0].3, 518, "30 days");
+}
+
+/// Claude Manager's fork: the plan limits, without asking Anthropic when the
+/// sign-in won't do.
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_says_when_limits_cant_be_asked() {
+    let server = start().await;
+    let response = server.get("/v1/cm/limits").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let limits: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(limits, serde_json::json!({"work": {"error": "signedOut"}}));
+
+    let expired = chrono::Utc::now().timestamp_millis() - 60_000;
+    fs::write(
+        server.account().join(".credentials.json"),
+        serde_json::json!({"claudeAiOauth": {
+            "accessToken": "sk-ant-oat01-never-sent",
+            "expiresAt": expired,
+            "subscriptionType": "pro"
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let response = server.get("/v1/cm/limits").await;
+    let text = response.text().await.unwrap();
+    assert!(!text.contains("never-sent"), "the token stays on the host");
+    let limits: std::collections::BTreeMap<String, conductor_core::cm::AccountLimits> =
+        serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        limits["work"],
+        conductor_core::cm::AccountLimits::Unknown {
+            error: "expired".into(),
+            plan: Some("pro".into())
+        }
+    );
+}
+
+/// Claude Manager's fork: disk, memory, load, processors and uptime.
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_says_how_the_machine_is_doing() {
+    let server = start().await;
+    let response = server.get("/v1/cm/health").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let json: serde_json::Value = response.json().await.unwrap();
+    for key in [
+        "diskTotal",
+        "diskFree",
+        "memTotal",
+        "memAvailable",
+        "load1",
+        "load5",
+        "cpus",
+        "uptimeSeconds",
+    ] {
+        assert!(json[key].is_number(), "{key}: {json}");
+    }
+    let health: conductor_core::cm::Health = serde_json::from_value(json).unwrap();
+    assert!(health.disk_total > 0 && health.disk_free <= health.disk_total);
+    assert!(health.cpus >= 1);
+    if cfg!(target_os = "linux") {
+        assert!(health.mem_total > 0 && health.uptime_seconds > 0);
+    }
+}
+
+/// Claude Manager's fork: the model and effort new sessions start with, read
+/// and changed in the account's settings.json, everything else kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_reads_and_changes_the_model_and_effort() {
+    use conductor_core::cm::ClaudeSettings;
+    type Settings = std::collections::BTreeMap<String, ClaudeSettings>;
+
+    let server = start().await;
+    let settings: Settings = server
+        .get("/v1/cm/claude-settings")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        settings["work"],
+        ClaudeSettings::Read {
+            model: None,
+            efforts: Default::default(),
+            activity: false
+        }
+    );
+    let file = server.account().join("settings.json");
+    fs::write(
+        &file,
+        r#"{"theme":"dark","model":"sonnet","env":{"A":"1"}}"#,
+    )
+    .unwrap();
+
+    let response = put(
+        &server,
+        "/v1/cm/claude-settings",
+        serde_json::json!({"accounts": null, "model": "claude-opus-5-5[1m]", "effort": "xhigh", "effortModels": ["claude-opus-5-5"]}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let changed: Settings = response.json().await.unwrap();
+    let expected = ClaudeSettings::Read {
+        model: Some("claude-opus-5-5[1m]".into()),
+        efforts: [("claude-opus-5-5".to_owned(), "xhigh".to_owned())].into(),
+        activity: false,
+    };
+    assert_eq!(changed["work"], expected);
+    let read: Settings = server
+        .get("/v1/cm/claude-settings")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read["work"], expected);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "{\n  \"theme\": \"dark\",\n  \"model\": \"claude-opus-5-5[1m]\",\n  \"env\": {\n    \"A\": \"1\"\n  },\n  \"modelSettings\": {\n    \"claude-opus-5-5\": {\n      \"effortLevel\": \"xhigh\"\n    }\n  }\n}\n"
+    );
+
+    // Back to Claude Code's defaults, for the account named.
+    let back: Settings = put(
+        &server,
+        "/v1/cm/claude-settings",
+        serde_json::json!({"accounts": ["work"], "model": null, "effort": null, "effortModels": ["claude-opus-5-5"]}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert!(
+        matches!(&back["work"], ClaudeSettings::Read { model: None, efforts, .. } if efforts.is_empty())
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "{\n  \"theme\": \"dark\",\n  \"env\": {\n    \"A\": \"1\"\n  }\n}\n"
+    );
+
+    for (body, status) in [
+        (
+            serde_json::json!({"effort": "turbo"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            serde_json::json!({"model": "opus'; rm -rf ~"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            serde_json::json!({"effort": "low", "effortModels": ["a b"]}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            serde_json::json!({"accounts": ["nobody"], "model": "opus"}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let response = put(&server, "/v1/cm/claude-settings", body.clone()).await;
+        assert_eq!(response.status(), status, "{body}");
+    }
+    fs::write(&file, "[]").unwrap();
+    let broken: Settings = server
+        .get("/v1/cm/claude-settings")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        matches!(&broken["work"], ClaudeSettings::Failed { error } if error.contains("isn't an object"))
+    );
+}
+
+/// Claude Manager's fork: its activity hooks put in an account's
+/// settings.json, with the script they run, and taken out again.
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_puts_the_activity_hooks_in_and_takes_them_out() {
+    use conductor_core::cm::ClaudeSettings;
+    type Settings = std::collections::BTreeMap<String, ClaudeSettings>;
+
+    let server = start().await;
+    let file = server.account().join("settings.json");
+    fs::write(
+        &file,
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"notify-send done"}]}]}}"#,
+    )
+    .unwrap();
+    let on: Settings = put(
+        &server,
+        "/v1/cm/claude-settings/hooks",
+        serde_json::json!({"accounts": ["work"], "enabled": true}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert!(matches!(
+        on["work"],
+        ClaudeSettings::Read { activity: true, .. }
+    ));
+    let script = server.root.join(".claude-manager/hook.sh");
+    let text = fs::read_to_string(&script).unwrap();
+    assert!(text.starts_with("#!/bin/sh\n# Claude Manager"));
+    assert_eq!(
+        fs::metadata(&script).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert!(server.root.join(".claude-manager/state").is_dir());
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let stop = settings["hooks"]["Stop"].as_array().unwrap();
+    assert_eq!(stop.len(), 2, "theirs kept, ours added");
+    assert_eq!(
+        stop[1]["hooks"][0]["command"],
+        format!("sh '{}' idle", script.display())
+    );
+    let read: Settings = server
+        .get("/v1/cm/claude-settings")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(matches!(
+        read["work"],
+        ClaudeSettings::Read { activity: true, .. }
+    ));
+
+    let off: Settings = put(
+        &server,
+        "/v1/cm/claude-settings/hooks",
+        serde_json::json!({"accounts": null, "enabled": false}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert!(matches!(
+        off["work"],
+        ClaudeSettings::Read {
+            activity: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"notify-send done\"\n          }\n        ]\n      }\n    ]\n  }\n}\n"
+    );
+    assert!(script.is_file(), "the script stays");
+    let none: Settings = put(
+        &server,
+        "/v1/cm/claude-settings/hooks",
+        serde_json::json!({"accounts": ["nobody"], "enabled": true}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert!(none.is_empty());
+}
+
+/// Claude Manager's fork: what Claude is doing, from the hooks' folders and
+/// from Claude Code's own list.
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_says_what_claude_is_doing() {
+    use conductor_core::cm::{Activity, SessionActivity};
+
+    let server = start().await;
+    let empty: Activity = server.get("/v1/cm/activity").await.json().await.unwrap();
+    assert!(empty.sessions.is_empty());
+    assert!(empty.accounts["work"].agents.is_empty());
+
+    let states = server.root.join(".claude-manager/state");
+    for name in [
+        "5d0f1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b.working.1765400000",
+        "5d0f1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b.idle.1765400060",
+        "6e1f2a3b-4c5d-4e6f-9a0b-1c2d3e4f5a6b.question.1765400030",
+        "not-a-state",
+    ] {
+        fs::create_dir_all(states.join(name)).unwrap();
+    }
+    fs::write(states.join("7f.working.1765400000"), "").unwrap();
+    fs::write(
+        server.account().join("agents.json"),
+        r#"[{"cwd":"/w","kind":"interactive","name":"Deploy","pid":4242,"sessionId":"5d0f1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b","startedAt":1765400000000,"status":"busy"}]"#,
+    )
+    .unwrap();
+
+    let response = server.get("/v1/cm/activity").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let activity: Activity = response.json().await.unwrap();
+    assert_eq!(
+        activity.sessions,
+        [
+            SessionActivity {
+                session_id: "5d0f1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b".into(),
+                state: "idle".into(),
+                at: 1_765_400_060_000,
+            },
+            SessionActivity {
+                session_id: "6e1f2a3b-4c5d-4e6f-9a0b-1c2d3e4f5a6b".into(),
+                state: "question".into(),
+                at: 1_765_400_030_000,
+            },
+        ]
+    );
+    // Claude's list may be the one from a moment ago: kept for 2 seconds.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let activity: Activity = server.get("/v1/cm/activity").await.json().await.unwrap();
+    let agents = &activity.accounts["work"].agents;
+    assert_eq!(agents.len(), 1);
+    assert_eq!(
+        (
+            agents[0].status.as_deref(),
+            agents[0].pid,
+            agents[0].name.as_deref()
+        ),
+        (Some("busy"), Some(4242), Some("Deploy"))
+    );
+
+    fs::write(server.account().join("agents.json"), "not json").unwrap();
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let activity: Activity = server.get("/v1/cm/activity").await.json().await.unwrap();
+    assert!(
+        activity.accounts["work"].agents.is_empty(),
+        "an answer that isn't a list is none"
+    );
+}
+
+/// Claude Manager's fork: a session the server starts carries the activity
+/// hooks, and the script they run is put in place.
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_starts_sessions_with_the_activity_hooks() {
+    if !tmux_installed() {
+        eprintln!("skipped: tmux isn't installed");
+        return;
+    }
+    let server = start().await;
+    let response = server
+        .post(
+            "/v1/accounts/work/sessions",
+            serde_json::json!({"cwd": server.root.join("code").display().to_string(), "name": "Hooked", "trustFolder": true}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let log = server.log();
+    assert!(log.contains("ARG=--remote-control\nARG=Hooked\n"), "{log}");
+    let settings = log
+        .lines()
+        .skip_while(|line| *line != "ARG=--settings")
+        .nth(1)
+        .and_then(|line| line.strip_prefix("ARG="))
+        .expect("--settings passed");
+    let settings: serde_json::Value = serde_json::from_str(settings).unwrap();
+    let script = server.root.join(".claude-manager/hook.sh");
+    assert_eq!(
+        settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
+        format!("sh '{}' working", script.display())
+    );
+    assert_eq!(settings["hooks"].as_object().unwrap().len(), 7);
+    assert!(script.is_file());
+    assert!(
+        !server.account().join("settings.json").exists(),
+        "the account's own settings untouched"
+    );
+}
+
+/// Claude Manager's fork: the routes that replace ssh want the token too.
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_host_routes_need_the_token() {
+    let server = start().await;
+    let client = server.client();
+    let url = |path: &str| format!("{}{path}", server.base);
+    for request in [
+        client.get(url("/v1/cm/usage")),
+        client.get(url("/v1/cm/limits")),
+        client.get(url("/v1/cm/health")),
+        client.get(url("/v1/cm/claude-settings")),
+        client
+            .put(url("/v1/cm/claude-settings"))
+            .json(&serde_json::json!({"model": "opus"})),
+        client
+            .put(url("/v1/cm/claude-settings/hooks"))
+            .json(&serde_json::json!({"enabled": true})),
+        client.get(url("/v1/cm/activity")),
+    ] {
+        let response = request.send().await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{}",
+            response.url()
+        );
+    }
+    assert!(!server.root.join(".claude-manager").exists());
+    assert!(!server.account().join("settings.json").exists());
 }
