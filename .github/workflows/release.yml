@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag `v<version>` (the workspace's and the plugin's version) to build
-# the server for Linux and macOS and publish a release with it. This fork's
+# the server for Linux and publish a release with it. This fork's
 # releases are the server Claude Manager installs; the plugin is upstream's.
 on:
   push:
@@ -23,9 +23,8 @@ jobs:
           - name: aarch64-linux
             target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
-          - name: arm64-macos
-            target: aarch64-apple-darwin
-            runner: macos-latest
+          # No macOS build: Claude Manager manages Linux hosts, and a macOS
+          # runner can wait long enough to hold a release back.
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
