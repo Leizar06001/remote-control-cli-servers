@@ -6,14 +6,20 @@
 
 **Run Claude Code on your Linux machines, and manage it from Claude Code on your Mac.**
 
-[![Release](https://img.shields.io/github/v/release/marcusadolfsson/remote-control-cli-servers?label=release&color=4ade80)](https://github.com/marcusadolfsson/remote-control-cli-servers/releases/latest)
-[![CI](https://github.com/marcusadolfsson/remote-control-cli-servers/actions/workflows/ci.yml/badge.svg)](https://github.com/marcusadolfsson/remote-control-cli-servers/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Leizar06001/remote-control-cli-servers?label=release&color=4ade80)](https://github.com/Leizar06001/remote-control-cli-servers/releases/latest)
+[![CI](https://github.com/Leizar06001/remote-control-cli-servers/actions/workflows/ci.yml/badge.svg)](https://github.com/Leizar06001/remote-control-cli-servers/actions/workflows/ci.yml)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-2.1.287%2B-d97757)](https://code.claude.com/docs/en/plugins/mods/overview)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [Install](#install) · [Use](#use) · [How it works](#how-it-works) · [Security](#security) · [Develop](#develop)
 
 </div>
+
+> **This is a fork**, the server of [Claude Manager](https://github.com/Leizar06001/ClaudeManager), a desktop
+> app (Windows, Linux, macOS) that manages Claude Code on Linux machines. It follows
+> [marcusadolfsson/remote-control-cli-servers](https://github.com/marcusadolfsson/remote-control-cli-servers),
+> by Marcus Adolfsson, MIT, and adds what Claude Manager needs, in its own routes. Its versions are
+> upstream's with a `-cm.N` suffix. Everything below is upstream's documentation.
 
 <table>
   <tr>

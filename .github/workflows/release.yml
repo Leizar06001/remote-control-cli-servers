@@ -1,8 +1,8 @@
 name: Release
 
 # Push a tag `v<version>` (the workspace's and the plugin's version) to build
-# the server for Linux and macOS and publish a release with it. The plugin installs from
-# the repository itself, through its marketplace.
+# the server for Linux and macOS and publish a release with it. This fork's
+# releases are the server Claude Manager installs; the plugin is upstream's.
 on:
   push:
     tags: ['v*']
@@ -74,16 +74,14 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" remote-control-conductor-server-* \
             --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$(cat <<'NOTES'
-          **Claude Code plugin:** `claude plugin marketplace add marcusadolfsson/remote-control-cli-servers`, then `claude plugin install remote-control-cli-servers@remote-control-cli-servers`.
+          The server [Claude Manager](https://github.com/Leizar06001/ClaudeManager) installs, a fork of [remote-control-cli-servers](https://github.com/marcusadolfsson/remote-control-cli-servers).
 
-          **Linux host:** the server for x86_64 or arm64, then its setup:
+          **Linux host:** Claude Manager's `scripts/install-linux.sh` installs it, or by hand, for x86_64 or arm64:
 
           ```sh
-          mkdir -p ~/.local/bin && curl -fsSL https://github.com/marcusadolfsson/remote-control-cli-servers/releases/latest/download/remote-control-conductor-server-$(uname -m)-linux -o ~/.local/bin/remote-control-conductor-server && chmod +x ~/.local/bin/remote-control-conductor-server
+          mkdir -p ~/.local/bin && curl -fsSL https://github.com/Leizar06001/remote-control-cli-servers/releases/latest/download/remote-control-conductor-server-$(uname -m)-linux -o ~/.local/bin/remote-control-conductor-server && chmod +x ~/.local/bin/remote-control-conductor-server
           remote-control-conductor-server setup
           ```
-
-          **This Mac** (Apple silicon): the macOS server, set up by the Remote Control Conductor app, or by hand the same way with `remote-control-conductor-server-arm64-macos` and `brew install tmux` first.
 
           Each server binary has a `.sha256` beside it.
           NOTES

@@ -290,7 +290,10 @@ mod tests {
     fn knows_the_program_a_process_runs() {
         let pid = i32::try_from(std::process::id()).unwrap();
         let program = executable(pid).unwrap();
-        assert_eq!(program, std::env::current_exe().unwrap().canonicalize().unwrap());
+        assert_eq!(
+            program,
+            std::env::current_exe().unwrap().canonicalize().unwrap()
+        );
     }
 
     #[test]
