@@ -20,6 +20,13 @@ pub const LEGACY_UNIT_NAME: &str = "ai-profiles-server.service";
 /// would otherwise be killed too. No `PrivateTmp`, because tmux keeps its
 /// socket in /tmp and the server has to reach the user's.
 pub fn unit_text(executable: &Path, path_env: &str) -> String {
+    // Quoted: a PATH may hold spaces (WSL adds Windows' "Program Files"),
+    // which systemd would otherwise split into bogus assignments. `%` is a
+    // specifier there, so it's doubled.
+    let path_env = path_env
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%");
     format!(
         "[Unit]\n\
          Description=Remote Control CLI Servers server: Claude sessions on this machine, for your Mac\n\
@@ -27,7 +34,7 @@ pub fn unit_text(executable: &Path, path_env: &str) -> String {
          \n\
          [Service]\n\
          ExecStart={} serve\n\
-         Environment=PATH={path_env}\n\
+         Environment=\"PATH={path_env}\"\n\
          Restart=on-failure\n\
          RestartSec=3\n\
          KillMode=process\n\
@@ -283,7 +290,10 @@ mod tests {
             "/home/m/.local/bin:/usr/bin",
         );
         assert!(text.contains("ExecStart=/home/m/bin/remote-control-conductor-server serve\n"));
-        assert!(text.contains("Environment=PATH=/home/m/.local/bin:/usr/bin\n"));
+        assert!(text.contains("Environment=\"PATH=/home/m/.local/bin:/usr/bin\"\n"));
+        // WSL's PATH has Windows folders with spaces: one quoted assignment.
+        let wsl = unit_text(Path::new("/x"), "/usr/bin:/mnt/c/Program Files/A:/b%c");
+        assert!(wsl.contains("Environment=\"PATH=/usr/bin:/mnt/c/Program Files/A:/b%%c\"\n"));
         assert!(text.contains("KillMode=process\n"));
         assert!(!text.contains("PrivateTmp"));
         assert!(text.contains("WantedBy=default.target"));
