@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag `v<version>` (the workspace's and the plugin's version) to build
-# the server for Linux and publish a release with it. This fork's
+# the server for Linux and macOS and publish a release with it. This fork's
 # releases are the server Claude Manager installs; the plugin is upstream's.
 on:
   push:
@@ -23,8 +23,13 @@ jobs:
           - name: aarch64-linux
             target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
-          # No macOS build: Claude Manager manages Linux hosts, and a macOS
-          # runner can wait long enough to hold a release back.
+          # macOS hosts: named for what `uname -m` says there (arm64, x86_64).
+          - name: arm64-darwin
+            target: aarch64-apple-darwin
+            runner: macos-latest
+          - name: x86_64-darwin
+            target: x86_64-apple-darwin
+            runner: macos-latest
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +54,8 @@ jobs:
         run: |
           out=remote-control-conductor-server-${{ matrix.name }}
           cp target/${{ matrix.target }}/release/remote-control-conductor-server "$out"
-          "./$out" --version
+          # The Intel build is made on an Apple Silicon runner: run only what runs here.
+          if [ "${{ matrix.name }}" != x86_64-darwin ]; then "./$out" --version; fi
           shasum -a 256 "$out" > "$out.sha256"
 
       - uses: actions/upload-artifact@v4
@@ -81,6 +87,8 @@ jobs:
           mkdir -p ~/.local/bin && curl -fsSL https://github.com/Leizar06001/remote-control-cli-servers/releases/latest/download/remote-control-conductor-server-$(uname -m)-linux -o ~/.local/bin/remote-control-conductor-server && chmod +x ~/.local/bin/remote-control-conductor-server
           remote-control-conductor-server setup
           ```
+
+          **macOS host:** the same, with `-$(uname -m)-darwin` (arm64 or x86_64); `setup` installs a launchd agent.
 
           Each server binary has a `.sha256` beside it.
           NOTES
