@@ -143,7 +143,8 @@ pub struct Config {
     /// ones `tmux attach` finds.
     pub tmux_socket: Option<String>,
     pub claude_path: Option<PathBuf>,
-    /// Folders a client may browse and start sessions in.
+    /// Folders a client may browse and start sessions in. Claude Manager's
+    /// fork: the whole disk unless the config narrows it (upstream: home).
     pub folder_roots: Vec<PathBuf>,
     pub home: PathBuf,
     /// Claude Manager's fork: sessions the server starts carry Claude
@@ -231,7 +232,7 @@ impl Config {
             claude_path: file.claude_path.map(|path| expand_home(&path, home)),
             folder_roots: file
                 .folder_roots
-                .unwrap_or_else(|| vec!["~".into()])
+                .unwrap_or_else(|| vec!["/".into()])
                 .iter()
                 .map(|root| expand_home(root, home))
                 .collect(),
@@ -327,7 +328,7 @@ mod tests {
         assert_eq!(config.listen.port(), DEFAULT_PORT);
         assert_eq!(config.listen.ip().is_loopback(), cfg!(target_os = "macos"));
         assert_eq!(config.tmux_session, "ai");
-        assert_eq!(config.folder_roots, vec![PathBuf::from("/home/m")]);
+        assert_eq!(config.folder_roots, vec![PathBuf::from("/")]);
         assert!(!config.include_default);
         assert!(config.allows("100.64.0.11".parse().unwrap()));
         assert!(config.allows("127.0.0.1".parse().unwrap()));

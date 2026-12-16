@@ -248,7 +248,7 @@ async fn lists_accounts_and_their_sessions() {
 }
 
 #[tokio::test]
-async fn browses_folders_but_not_past_home() {
+async fn browses_folders_anywhere_by_default() {
     let server = start().await;
     let token = server.pair().await;
     let client = server.client();
@@ -265,15 +265,19 @@ async fn browses_folders_but_not_past_home() {
     assert_eq!(listing.entries.len(), 1);
     assert_eq!(listing.entries[0].name, "api");
 
-    let outside = client
+    // The fork's default roots are the whole disk: above home too.
+    let root: DirListing = client
         .get(format!("{}/v1/fs/dirs", server.base))
         .query(&[("path", "/")])
         .bearer_auth(&token)
         .send()
         .await
+        .unwrap()
+        .json()
+        .await
         .unwrap();
-    assert_eq!(outside.status(), StatusCode::FORBIDDEN);
-    assert_eq!(error_code(outside).await, "forbidden_path");
+    assert_eq!(root.path, "/");
+    assert_eq!(root.parent, None, "/ has no parent");
     assert!(server.home.path().exists());
 }
 
