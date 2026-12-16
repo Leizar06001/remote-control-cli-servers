@@ -15,6 +15,8 @@ jobs:
   # built natively, named for what `uname -m` says there.
   server:
     strategy:
+      # One build that fails (a macOS runner GitHub can't find) doesn't stop the others.
+      fail-fast: false
       matrix:
         include:
           - name: x86_64-linux
@@ -63,9 +65,11 @@ jobs:
           name: server-${{ matrix.name }}
           path: remote-control-conductor-server-*
 
-  # One release with both servers, never one without all its files.
+  # Out once both Linux servers are built (what Claude Manager installs); the
+  # macOS ones join when they built: GitHub sometimes finds no macOS runner.
   publish:
     needs: server
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -74,6 +78,12 @@ jobs:
         with:
           pattern: server-*
           merge-multiple: true
+
+      - name: Both Linux servers are there
+        run: |
+          for arch in x86_64 aarch64; do
+            [ -f "remote-control-conductor-server-$arch-linux" ] || { echo "::error::missing the $arch Linux server"; exit 1; }
+          done
 
       - name: Publish
         run: |
