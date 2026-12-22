@@ -258,6 +258,11 @@ pub enum ClaudeSettings {
         /// `model`, as `/model` writes it: an alias or a model id. `None`:
         /// Claude Code's default.
         model: Option<String>,
+        /// `effortLevel` at the top of the file: the effort of every model
+        /// without one of its own in `efforts`. Absent from servers before
+        /// 0.11.0-cm.7.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
         /// The effort per model id (`modelSettings.<id>.effortLevel`, as
         /// `/effort` writes it): "low", "medium", "high", "xhigh" or "max".
         efforts: BTreeMap<String, String>,
@@ -289,6 +294,14 @@ pub struct ClaudeSettingsChange {
     /// The model ids the effort is set for.
     #[serde(default)]
     pub effort_models: Vec<String>,
+    /// The effort for every model instead (0.11.0-cm.7): `effortLevel` at
+    /// the top of the file, and each model's own taken out, since it would
+    /// win. What new sessions start with whatever model an alias (`opus`)
+    /// or the plan picks, including models that come out later.
+    /// `effort_models` is then left alone; a server before this one
+    /// ignores the field and sets `effort_models`.
+    #[serde(default)]
+    pub every_model: bool,
 }
 
 /// `PUT /v1/cm/claude-settings/hooks`: Claude Manager's activity hooks put
@@ -493,6 +506,7 @@ mod tests {
             settings["a"],
             ClaudeSettings::Read {
                 model: Some("opus".into()),
+                effort: None,
                 efforts: [("claude-opus-5-5".to_owned(), "high".to_owned())].into(),
                 activity: true,
             }
@@ -512,6 +526,18 @@ mod tests {
         .unwrap();
         assert_eq!(change.accounts, None);
         assert_eq!(change.effort_models, ["claude-opus-5-5"]);
+        assert!(
+            !change.every_model,
+            "as Claude Manager before 0.5.6 sends it"
+        );
+        let every: ClaudeSettingsChange = serde_json::from_str(
+            r#"{"accounts":null,"model":"opus","effort":"max","effortModels":[],"everyModel":true}"#,
+        )
+        .unwrap();
+        assert!(every.every_model);
+        // Read from a server before 0.11.0-cm.7: no top-level effort.
+        let old: ClaudeSettings = serde_json::from_str(r#"{"model":null,"efforts":{}}"#).unwrap();
+        assert!(matches!(old, ClaudeSettings::Read { effort: None, .. }));
         let hooks: ActivityHooksChange =
             serde_json::from_str(r#"{"accounts":["work"],"enabled":true}"#).unwrap();
         assert!(hooks.enabled);

@@ -1,8 +1,8 @@
 //! Each account's Claude Code settings, as Claude Manager's
 //! `claude_settings.py` read and changed them over ssh: the model and the
 //! effort new sessions start with (the keys `/model` and `/effort` write:
-//! `model`, and `modelSettings.<model id>.effortLevel`), and Claude
-//! Manager's activity hooks. Everything else in `settings.json` is left as
+//! `model`, and `modelSettings.<model id>.effortLevel`; or `effortLevel`,
+//! every model's), and Claude Manager's activity hooks. Everything else in `settings.json` is left as
 //! it was, key order included; a change is written to a temporary file
 //! that then takes the file's place.
 
@@ -38,6 +38,8 @@ enum Change<'a> {
         model: Option<&'a str>,
         effort: Option<&'a str>,
         effort_models: &'a [String],
+        /// The effort for every model: see [`ClaudeSettingsChange::every_model`].
+        every_model: bool,
     },
     /// The hooks taken out, and put back in with `Some(script)`.
     Hooks { script: Option<&'a Path> },
@@ -86,6 +88,7 @@ pub(super) async fn set(
             model: change.model.as_deref(),
             effort: change.effort.as_deref(),
             effort_models: &change.effort_models,
+            every_model: change.every_model,
         };
         Ok(Json(apply_all(&accounts, &change)))
     })
@@ -159,6 +162,11 @@ fn apply(config_dir: &Path, change: &Change) -> ClaudeSettings {
     match change_file(config_dir, change) {
         Ok(data) => ClaudeSettings::Read {
             model: data.get("model").and_then(Value::as_str).map(str::to_owned),
+            effort: data
+                .get("effortLevel")
+                .and_then(Value::as_str)
+                .filter(|effort| !effort.is_empty())
+                .map(str::to_owned),
             efforts: efforts_of(&data),
             activity: has_ours(&data),
         },
@@ -191,7 +199,8 @@ fn change_file(config_dir: &Path, change: &Change) -> io::Result<Map<String, Val
             model,
             effort,
             effort_models,
-        } => set_model(&mut data, model, effort, effort_models),
+            every_model,
+        } => set_model(&mut data, model, effort, effort_models, every_model),
         Change::Hooks { script } => set_hooks(&mut data, script)?,
     }
     write_atomically(&path, &data)?;
@@ -205,6 +214,7 @@ fn set_model(
     model: Option<&str>,
     effort: Option<&str>,
     effort_models: &[String],
+    every_model: bool,
 ) {
     match model {
         Some(model) => {
@@ -218,7 +228,24 @@ fn set_model(
         Some(Value::Object(settings)) => settings.clone(),
         _ => Map::new(),
     };
-    for id in effort_models {
+    if every_model {
+        match effort {
+            Some(effort) => {
+                data.insert("effortLevel".into(), effort.into());
+            }
+            None => {
+                data.shift_remove("effortLevel");
+            }
+        }
+        // A model's own level would win over it.
+        for entry in settings.values_mut() {
+            if let Value::Object(entry) = entry {
+                entry.shift_remove("effortLevel");
+            }
+        }
+        settings.retain(|_, entry| !matches!(entry, Value::Object(entry) if entry.is_empty()));
+    }
+    for id in effort_models.iter().filter(|_| !every_model) {
         let mut entry = match settings.get(id) {
             Some(Value::Object(entry)) => entry.clone(),
             _ => Map::new(),
@@ -428,7 +455,50 @@ mod tests {
             model,
             effort,
             effort_models: ids,
+            every_model: false,
         }
+    }
+
+    #[test]
+    fn sets_one_effort_for_every_model() {
+        let dir = account();
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{"model":"claude-opus-5-5","effortLevel":"low","modelSettings":{"claude-opus-5-5":{"effortLevel":"xhigh"},"claude-fable-5-2":{"effortLevel":"high","autoCompactWindow":200000}},"theme":"dark"}"#,
+        )
+        .unwrap();
+        let every = |model, effort| Change::Model {
+            model,
+            effort,
+            // Ignored: a server before 0.11.0-cm.7 would set these.
+            effort_models: &[],
+            every_model: true,
+        };
+        let settings = apply(dir.path(), &every(Some("opus"), Some("max")));
+        assert_eq!(
+            settings,
+            ClaudeSettings::Read {
+                model: Some("opus".into()),
+                effort: Some("max".into()),
+                efforts: BTreeMap::new(),
+                activity: false
+            }
+        );
+        let data: Value = serde_json::from_str(&read(dir.path())).unwrap();
+        assert_eq!(
+            data,
+            json!({"model":"opus","effortLevel":"max","modelSettings":{"claude-fable-5-2":{"autoCompactWindow":200000}},"theme":"dark"}),
+            "each model's own level goes, what else it had stays"
+        );
+
+        // Claude Code's default effort, for every model.
+        apply(dir.path(), &every(None, None));
+        let data: Value = serde_json::from_str(&read(dir.path())).unwrap();
+        assert_eq!(
+            data,
+            json!({"modelSettings":{"claude-fable-5-2":{"autoCompactWindow":200000}},"theme":"dark"})
+        );
     }
 
     #[test]
@@ -438,6 +508,7 @@ mod tests {
             apply(dir.path(), &Change::Read),
             ClaudeSettings::Read {
                 model: None,
+                effort: None,
                 efforts: BTreeMap::new(),
                 activity: false
             },
@@ -456,6 +527,7 @@ mod tests {
             apply(dir.path(), &Change::Read),
             ClaudeSettings::Read {
                 model: Some("opus".into()),
+                effort: None,
                 efforts: [("claude-opus-5-5".to_owned(), "high".to_owned())].into(),
                 activity: false
             }
@@ -493,6 +565,7 @@ mod tests {
             settings,
             ClaudeSettings::Read {
                 model: Some("claude-opus-5-5[1m]".into()),
+                effort: None,
                 efforts: [
                     ("claude-opus-5-5".to_owned(), "xhigh".to_owned()),
                     ("other".to_owned(), "xhigh".to_owned())

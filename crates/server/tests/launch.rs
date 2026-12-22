@@ -1449,6 +1449,7 @@ async fn cm_reads_and_changes_the_model_and_effort() {
         settings["work"],
         ClaudeSettings::Read {
             model: None,
+            effort: None,
             efforts: Default::default(),
             activity: false
         }
@@ -1470,6 +1471,7 @@ async fn cm_reads_and_changes_the_model_and_effort() {
     let changed: Settings = response.json().await.unwrap();
     let expected = ClaudeSettings::Read {
         model: Some("claude-opus-5-5[1m]".into()),
+        effort: None,
         efforts: [("claude-opus-5-5".to_owned(), "xhigh".to_owned())].into(),
         activity: false,
     };
@@ -1502,6 +1504,36 @@ async fn cm_reads_and_changes_the_model_and_effort() {
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
         "{\n  \"theme\": \"dark\",\n  \"env\": {\n    \"A\": \"1\"\n  }\n}\n"
+    );
+
+    // One effort for every model, whichever an alias picks: effortModels,
+    // for servers before this one, is left alone.
+    fs::write(
+        &file,
+        r#"{"modelSettings":{"claude-opus-5-5":{"effortLevel":"xhigh"}}}"#,
+    )
+    .unwrap();
+    let every: Settings = put(
+        &server,
+        "/v1/cm/claude-settings",
+        serde_json::json!({"accounts": null, "model": "opus", "effort": "high", "effortModels": ["claude-fable-5-2"], "everyModel": true}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(
+        every["work"],
+        ClaudeSettings::Read {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            efforts: Default::default(),
+            activity: false,
+        }
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "{\n  \"model\": \"opus\",\n  \"effortLevel\": \"high\"\n}\n"
     );
 
     for (body, status) in [
