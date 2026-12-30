@@ -373,28 +373,24 @@ pub fn start(tmux: &Tmux, start: &Start) -> Result<StartRcServerResult, ApiError
             Screen::TrustQuestion {
                 preapproves: false,
                 answer,
-            } if start.trust_folder && !answered => {
-                if drawn {
-                    match answer {
-                        Answer::Typed => {
-                            tmux.type_text(pane, "y").map_err(ApiError::internal)?;
-                            tmux.press(pane, "Enter").map_err(ApiError::internal)?;
-                            answered = true;
-                        }
-                        Answer::Menu { yes_selected: true } => {
-                            tmux.press(pane, "Enter").map_err(ApiError::internal)?;
-                            answered = true;
-                        }
-                        Answer::Menu {
-                            yes_selected: false,
-                        } if !pressed_down => {
-                            tmux.press(pane, "Down").map_err(ApiError::internal)?;
-                            pressed_down = true;
-                        }
-                        Answer::Menu { .. } => {}
-                    }
+            } if start.trust_folder && !answered && drawn => match answer {
+                Answer::Typed => {
+                    tmux.type_text(pane, "y").map_err(ApiError::internal)?;
+                    tmux.press(pane, "Enter").map_err(ApiError::internal)?;
+                    answered = true;
                 }
-            }
+                Answer::Menu { yes_selected: true } => {
+                    tmux.press(pane, "Enter").map_err(ApiError::internal)?;
+                    answered = true;
+                }
+                Answer::Menu {
+                    yes_selected: false,
+                } if !pressed_down => {
+                    tmux.press(pane, "Down").map_err(ApiError::internal)?;
+                    pressed_down = true;
+                }
+                Answer::Menu { .. } => {}
+            },
             Screen::TrustQuestion { .. } | Screen::EnableQuestion if drawn => {
                 waiting_on = attention(&read, &screen);
                 break;

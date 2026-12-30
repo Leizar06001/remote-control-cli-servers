@@ -522,46 +522,6 @@ pub struct ErrorDetail {
     pub message: String,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shapes_are_camel_case_on_the_wire() {
-        let session = RemoteSession {
-            id: "s".into(),
-            cwd: None,
-            title: Some("T".into()),
-            named: true,
-            last_prompt: None,
-            updated_at: "2026-01-01T00:00:00Z".into(),
-            size_bytes: 1,
-            running: true,
-            window: Some(TmuxWindow {
-                session: "ai".into(),
-                window_id: "@1".into(),
-                pane_id: "%1".into(),
-            }),
-            remote_control: true,
-            bridge_session_id: Some("session_01abc".into()),
-            waiting: false,
-            remote_control_connecting: false,
-            empty: false,
-            claude_version: None,
-            update_pending: false,
-            installed_version: None,
-            served: false,
-        };
-        let json = serde_json::to_value(&session).unwrap();
-        assert_eq!(json["lastPrompt"], serde_json::Value::Null);
-        assert_eq!(json["window"]["windowId"], "@1");
-        assert_eq!(json["remoteControl"], true);
-        assert_eq!(json["bridgeSessionId"], "session_01abc");
-        let back: RemoteSession = serde_json::from_value(json).unwrap();
-        assert_eq!(back, session);
-    }
-}
-
 /// A running Claude that a start, resume or move would run beside.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -759,4 +719,44 @@ pub struct DeleteArchiveResult {
 #[serde(rename_all = "camelCase")]
 pub struct RestoreResult {
     pub transcript: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shapes_are_camel_case_on_the_wire() {
+        let session = RemoteSession {
+            id: "s".into(),
+            cwd: None,
+            title: Some("T".into()),
+            named: true,
+            last_prompt: None,
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            size_bytes: 1,
+            running: true,
+            window: Some(TmuxWindow {
+                session: "ai".into(),
+                window_id: "@1".into(),
+                pane_id: "%1".into(),
+            }),
+            remote_control: true,
+            bridge_session_id: Some("session_01abc".into()),
+            waiting: false,
+            remote_control_connecting: false,
+            empty: false,
+            claude_version: None,
+            update_pending: false,
+            installed_version: None,
+            served: false,
+        };
+        let json = serde_json::to_value(&session).unwrap();
+        assert_eq!(json["lastPrompt"], serde_json::Value::Null);
+        assert_eq!(json["window"]["windowId"], "@1");
+        assert_eq!(json["remoteControl"], true);
+        assert_eq!(json["bridgeSessionId"], "session_01abc");
+        let back: RemoteSession = serde_json::from_value(json).unwrap();
+        assert_eq!(back, session);
+    }
 }
