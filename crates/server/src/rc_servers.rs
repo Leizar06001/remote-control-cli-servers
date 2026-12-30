@@ -10,8 +10,9 @@
 //!
 //! It starts one in a tmux window of its own, tagged `@aip_rc` with the
 //! server's pid, and only those can be shown, typed into and stopped from the
-//! app. Starting one answers its "Trust <folder>? [y/N]" question with yes
-//! when asked to, unless the question says the folder's settings pre-approve
+//! app. Starting one answers its trust question with yes when asked to (the
+//! "Trust this folder?" menu, or "Trust <folder>? [y/N]" before Claude Code
+//! 2.1.35x), unless the question says the folder's settings pre-approve
 //! anything; Remote Control's own one-time "Enable Remote Control? (y/n)" is
 //! always left for someone to answer in the window.
 
@@ -92,13 +93,45 @@ pub fn is_served(entry: &RegistryEntry) -> bool {
 pub enum Screen {
     /// Connected, with its page on claude.ai when the screen shows it.
     Connected { url: Option<String> },
-    /// "Trust <folder>? [y/N]", and whether it says the folder's settings
-    /// pre-approve anything.
-    TrustQuestion { preapproves: bool },
+    /// The trust question, how it takes its answer, and whether it says the
+    /// folder's settings pre-approve anything.
+    TrustQuestion { preapproves: bool, answer: Answer },
     /// Remote Control's one-time "Enable Remote Control? (y/n)".
     EnableQuestion,
     /// None of those yet.
     Starting,
+}
+
+/// How the trust question takes its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// "Trust <folder>? [y/N]", before Claude Code 2.1.35x: y, then Enter.
+    Typed,
+    /// "Trust this folder?" over "No, cancel" (selected first) and "Yes, I
+    /// trust this folder": Down, then Enter once Yes is selected.
+    Menu { yes_selected: bool },
+}
+
+/// The menu's answer to take; not "Yes, trust every listed worktree".
+const TRUST_YES: &str = "Yes, I trust ";
+
+/// Pure: the trust menu, when it's the last thing on the screen (its
+/// question, then only its answers and "enter to confirm"): whether Yes is
+/// selected. A copy left above what came after it doesn't count.
+fn trust_menu(lines: &[&str]) -> Option<bool> {
+    let question = lines
+        .iter()
+        .rposition(|line| line.starts_with("Trust ") && line.ends_with('?'))?;
+    let menu = &lines[question + 1..];
+    let answer = |line: &&str| {
+        let text = line.trim_start_matches('❯').trim_start();
+        text.starts_with("No") || text.starts_with("Yes") || text.contains("to confirm")
+    };
+    if !menu.iter().all(answer) {
+        return None;
+    }
+    let yes = menu.iter().find(|line| line.contains(TRUST_YES))?;
+    Some(yes.starts_with('❯'))
 }
 
 /// Pure: read a server's window.
@@ -109,12 +142,18 @@ pub fn read_screen(screen: &str) -> Screen {
         .filter(|line| !line.is_empty())
         .collect();
     let last = lines.last().copied().unwrap_or_default();
-    if last.starts_with("Trust ") && last.ends_with("[y/N]") {
+    let answer = if last.starts_with("Trust ") && last.ends_with("[y/N]") {
+        Some(Answer::Typed)
+    } else {
+        trust_menu(&lines).map(|yes_selected| Answer::Menu { yes_selected })
+    };
+    if let Some(answer) = answer {
         let question = screen
             .rfind("Quick safety check")
             .map_or(screen, |at| &screen[at..]);
         return Screen::TrustQuestion {
             preapproves: question.to_lowercase().contains("pre-approve"),
+            answer,
         };
     }
     if last.contains("Enable Remote Control?") {
@@ -223,11 +262,16 @@ pub fn mark_updates(servers: &mut [RcServer], installed: &str) {
 fn attention(screen: &Screen, text: &str) -> Option<Attention> {
     match screen {
         Screen::Connected { .. } | Screen::Starting => None,
-        Screen::TrustQuestion { preapproves: true } => Some(Attention {
+        Screen::TrustQuestion {
+            preapproves: true, ..
+        } => Some(Attention {
             kind: "trustPermissions".into(),
             text: last_lines(text, 8),
         }),
-        Screen::TrustQuestion { preapproves: false } => Some(Attention {
+        Screen::TrustQuestion {
+            preapproves: false,
+            ..
+        } => Some(Attention {
             kind: "trustPrompt".into(),
             text: "Claude is asking whether to trust this folder. The server connects once someone answers it in the window.".into(),
         }),
@@ -311,6 +355,7 @@ pub fn start(tmux: &Tmux, start: &Start) -> Result<StartRcServerResult, ApiError
     let pane = &launched.window.pane_id;
     let deadline = Instant::now() + SETTLE_TIMEOUT;
     let mut answered = false;
+    let mut pressed_down = false;
     let mut last_screen = String::new();
     let mut waiting_on = None;
     while Instant::now() < deadline {
@@ -325,11 +370,29 @@ pub fn start(tmux: &Tmux, start: &Start) -> Result<StartRcServerResult, ApiError
                 waiting_on = None;
                 break;
             }
-            Screen::TrustQuestion { preapproves: false } if start.trust_folder && !answered => {
+            Screen::TrustQuestion {
+                preapproves: false,
+                answer,
+            } if start.trust_folder && !answered => {
                 if drawn {
-                    tmux.type_text(pane, "y").map_err(ApiError::internal)?;
-                    tmux.press(pane, "Enter").map_err(ApiError::internal)?;
-                    answered = true;
+                    match answer {
+                        Answer::Typed => {
+                            tmux.type_text(pane, "y").map_err(ApiError::internal)?;
+                            tmux.press(pane, "Enter").map_err(ApiError::internal)?;
+                            answered = true;
+                        }
+                        Answer::Menu { yes_selected: true } => {
+                            tmux.press(pane, "Enter").map_err(ApiError::internal)?;
+                            answered = true;
+                        }
+                        Answer::Menu {
+                            yes_selected: false,
+                        } if !pressed_down => {
+                            tmux.press(pane, "Down").map_err(ApiError::internal)?;
+                            pressed_down = true;
+                        }
+                        Answer::Menu { .. } => {}
+                    }
                 }
             }
             Screen::TrustQuestion { .. } | Screen::EnableQuestion if drawn => {
@@ -547,14 +610,20 @@ space to show QR code · w to toggle spawn mode
     fn reads_what_a_server_window_shows() {
         assert_eq!(
             read_screen(TRUST),
-            Screen::TrustQuestion { preapproves: false }
+            Screen::TrustQuestion {
+                preapproves: false,
+                answer: Answer::Typed
+            }
         );
         assert_eq!(
             read_screen(&TRUST.replace(
                 "apply to them.",
                 "apply to them. Its settings pre-approve Bash(rm:*)."
             )),
-            Screen::TrustQuestion { preapproves: true }
+            Screen::TrustQuestion {
+                preapproves: true,
+                answer: Answer::Typed
+            }
         );
         assert_eq!(
             read_screen(CONNECTED),
@@ -568,7 +637,75 @@ space to show QR code · w to toggle spawn mode
         );
         assert_eq!(read_screen("Starting…\n"), Screen::Starting);
         assert_eq!(
+            read_screen(&format!("{TRUST_MENU}{CONNECTED_AFTER_MENU}")),
+            connected_after_menu()
+        );
+        // Even when what follows the menu is short.
+        assert_eq!(
+            read_screen(&format!("{TRUST_MENU}·✔︎· Connected · parser · main\n")),
+            Screen::Connected { url: None }
+        );
+        assert_eq!(
             read_screen("·✗· Disconnected · reconnecting\n"),
+            Screen::Starting
+        );
+    }
+
+    /// As Claude Code 2.1.358 draws it (tmux capture, 120 columns).
+    const TRUST_MENU: &str = "  │ Remote Control starts Claude Code sessions in this folder, driven from your other devices:
+  │   /home/alex/projets/parser
+  │
+  │ Quick safety check: is this a project you created or one you trust? Sessions started here can read, edit, and
+  │ execute files, and this folder's project settings (hooks, MCP servers, permission rules, helper commands) apply to
+  │ them.
+  │ Files here can run code and change settings without asking.
+  │ Security guide: https://code.claude.com/docs/en/security
+  │ Folder: /home/alex/projets/parser
+  Trust this folder?
+  ❯ No, cancel
+    Yes, I trust this folder
+  enter to confirm · esc to cancel
+";
+
+    const CONNECTED_AFTER_MENU: &str = "·✔︎· Connected · parser · main
+    Capacity: 1/32 · New sessions will be created in the current directory
+Continue coding in the Claude mobile app or https://claude.ai/code?environment=env_01H8XTMyoASFRcoyjEph9dbb
+space to show QR code · w to toggle spawn mode
+";
+
+    fn connected_after_menu() -> Screen {
+        Screen::Connected {
+            url: Some("https://claude.ai/code?environment=env_01H8XTMyoASFRcoyjEph9dbb".into()),
+        }
+    }
+
+    #[test]
+    fn reads_the_trust_menu_of_claude_code_2_1_35x() {
+        // Permission rules are named, nothing is pre-approved.
+        assert_eq!(
+            read_screen(TRUST_MENU),
+            Screen::TrustQuestion {
+                preapproves: false,
+                answer: Answer::Menu {
+                    yes_selected: false
+                }
+            }
+        );
+        let down = TRUST_MENU
+            .replace("❯ No, cancel", "  No, cancel")
+            .replace("  Yes, I trust", "❯ Yes, I trust");
+        assert_eq!(
+            read_screen(&down),
+            Screen::TrustQuestion {
+                preapproves: false,
+                answer: Answer::Menu { yes_selected: true }
+            }
+        );
+        // Half drawn: not yet its answers.
+        assert_eq!(read_screen("  Trust this folder?\n"), Screen::Starting);
+        // The worktree question is not this one.
+        assert_eq!(
+            read_screen("  Trust every worktree listed in this folder, now or later?\n  ❯ No\n    Yes, trust every listed worktree\n"),
             Screen::Starting
         );
     }

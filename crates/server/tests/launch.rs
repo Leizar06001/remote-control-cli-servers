@@ -29,7 +29,8 @@ const AUTO_TITLED: &str = "6e1f2a3b-4c5d-4e6f-9a0b-1c2d3e4f5a6b";
 
 /// Acts out the parts of `claude` the server relies on: an optional trust
 /// prompt (in folders holding `.untrusted`; one listing pre-approved
-/// permissions, taller than the window, with `.preapproved` too), then a
+/// permissions, taller than the window, with `.preapproved` too; the one of
+/// Claude Code 2.1.35x, "Trust this repository?", with `.new-prompt`), then a
 /// registry entry naming its tmux pane, then an empty prompt, where
 /// `/rename <name>` renames it in the registry.
 const FAKE_CLAUDE: &str = r#"#!/bin/bash
@@ -48,6 +49,15 @@ if [ -e "$PWD/.untrusted" ]; then
   selected=no
   draw() {
     clear
+    if [ -e "$PWD/.new-prompt" ]; then
+      echo " Trust this repository?"
+      echo " $PWD"
+      echo " Files here can run code without asking. Learn more"
+      if [ "$selected" = no ]; then echo " ❯ No, exit"; echo "   Yes, I trust this repository"
+      else echo "   No, exit"; echo " ❯ Yes, I trust this repository"; fi
+      echo " enter to confirm · esc to cancel"
+      return
+    fi
     echo "Quick safety check: Is this a project you created or one you trust?"
     if [ -e "$PWD/.preapproved" ]; then
       echo " ⚠ This folder pre-approves 30 tool permissions in .claude/settings.local.json:"
@@ -402,6 +412,49 @@ async fn accepts_the_trust_prompt_only_when_asked_to() {
     // Unnamed, it's named after its folder, not by Remote Control.
     assert!(server.log().contains("ARG=--remote-control\nARG=fresh\n"));
     assert!(!server.log().contains("remoteControlAtStartup"));
+    assert!(
+        !server.log().contains("EXITED-UNTRUSTED"),
+        "never answered No"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accepts_the_trust_prompt_of_claude_code_2_1_35x() {
+    if !tmux_installed() {
+        eprintln!("skipped: tmux isn't installed");
+        return;
+    }
+    let server = start().await;
+    let repo = server.root.join("repo");
+    write(&repo.join(".untrusted"), "");
+    write(&repo.join(".new-prompt"), "");
+    let repo = repo.display().to_string();
+
+    let untrusted: LaunchResult = server
+        .post(
+            "/v1/accounts/work/sessions",
+            serde_json::json!({"cwd": repo, "trustFolder": false}),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        untrusted.attention.as_ref().map(|a| a.kind.as_str()),
+        Some("trustPrompt")
+    );
+
+    let trusted: LaunchResult = server
+        .post(
+            "/v1/accounts/work/sessions",
+            serde_json::json!({"cwd": repo, "trustFolder": true}),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(trusted.attention, None, "the prompt was answered");
+    assert!(trusted.session_id.is_some());
     assert!(
         !server.log().contains("EXITED-UNTRUSTED"),
         "never answered No"

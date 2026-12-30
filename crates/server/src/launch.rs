@@ -8,7 +8,9 @@
 //! - resuming adds `-r <id>`.
 //!
 //! Remote Control only connects once the folder is trusted, and Claude asks
-//! about that first with "No, exit" selected. So after opening the window
+//! about that first with "No, exit" selected ("Trust this folder?", "Trust
+//! this repository?"; "Is this a project you created or one you trust?"
+//! before Claude Code 2.1.35x). So after opening the window
 //! this watches it for a few seconds: it accepts the trust prompt when asked
 //! to (Down, check "Yes" is selected, Enter), and otherwise waits for Claude
 //! to register the session, reporting anything it's left waiting on.
@@ -33,8 +35,14 @@ use crate::tmux::{Launched, Tmux};
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(12);
 const POLL: Duration = Duration::from_millis(250);
 
-const TRUST_PROMPT: &str = "Is this a project you created or one you trust";
-const TRUST_YES: &str = "Yes, I trust this folder";
+/// The question before Claude Code 2.1.35x. Since then it is a line of its
+/// own, "Trust this folder?", "Trust this repository?" or "Trust this
+/// repository and your home folder?".
+const OLD_TRUST_PROMPT: &str = "Is this a project you created or one you trust";
+/// The answer to take, whatever the question names: "Yes, I trust this
+/// folder", "… this repository", "… this repository and my home folder".
+/// Not "Yes, trust every listed worktree", a question of another kind.
+const TRUST_YES: &str = "Yes, I trust ";
 const SELECTED: char = '❯';
 /// In the trust prompt when the folder's settings pre-approve permissions.
 const PREAPPROVED_END: &str = "These will apply without asking";
@@ -273,17 +281,36 @@ struct TrustPrompt {
     preapproved: Option<String>,
 }
 
+/// Pure: where the newest trust question on a screen starts, either way
+/// Claude Code asks it.
+fn trust_question_start(screen: &str) -> Option<usize> {
+    let old = screen.rfind(OLD_TRUST_PROMPT);
+    let mut at = 0;
+    let mut new = None;
+    for line in screen.split_inclusive('\n') {
+        let text = line.trim();
+        if text.starts_with("Trust ") && text.ends_with('?') {
+            new = Some(at);
+        }
+        at += line.len();
+    }
+    old.max(new)
+}
+
 /// The trust prompt, when it's what the window shows now. Claude redraws a
 /// prompt taller than the window in full, leaving older copies in the
-/// scrollback, so only the text from its last "Is this a project…" on is
-/// read.
+/// scrollback, so only the text from its last question on is read, and it
+/// is the trust prompt once its "Yes, I trust …" answer is drawn.
 fn trust_prompt(screen: &str) -> Option<TrustPrompt> {
-    let latest = &screen[screen.rfind(TRUST_PROMPT)?..];
+    let latest = &screen[trust_question_start(screen)?..];
     let lines: Vec<&str> = latest
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
+    if !lines.iter().any(|line| line.contains(TRUST_YES)) {
+        return None;
+    }
     let yes_selected = lines
         .iter()
         .any(|line| line.contains(SELECTED) && line.contains(TRUST_YES));
@@ -388,6 +415,58 @@ mod tests {
             Some("This folder pre-approves 10 tool permissions in .claude/settings.local.json: Bash(sudo mkdir:*), Bash(sudo cp:*), and 2 more These will apply without asking. Only proceed if you trust this configuration.")
         );
         assert!(trust_prompt("Welcome to Claude Code").is_none());
+    }
+
+    /// As Claude Code 2.1.358 draws it (tmux capture, 120 columns).
+    const NEW_PROMPT: &str = "────────────────────────────────────────
+ Trust this folder?
+ /home/alex/projets/parser
+ Files here can run code without asking. Learn more
+ ❯ No, exit
+   Yes, I trust this folder
+ enter to confirm · esc to cancel
+";
+
+    #[test]
+    fn reads_the_trust_prompt_of_claude_code_2_1_35x() {
+        let prompt = trust_prompt(NEW_PROMPT).unwrap();
+        assert!(!prompt.yes_selected);
+        assert!(prompt.preapproved.is_none());
+        let down = NEW_PROMPT
+            .replace(" ❯ No, exit", "   No, exit")
+            .replace("   Yes, I trust", " ❯ Yes, I trust");
+        assert!(trust_prompt(&down).unwrap().yes_selected);
+        // In a git repository, and its home-folder variant.
+        let repository = NEW_PROMPT
+            .replace("Trust this folder?", "Trust this repository?")
+            .replace("Yes, I trust this folder", "Yes, I trust this repository");
+        assert!(trust_prompt(&repository).is_some());
+        let home = NEW_PROMPT
+            .replace(
+                "Trust this folder?",
+                "Trust this repository and your home folder?",
+            )
+            .replace(
+                "Yes, I trust this folder",
+                "Yes, I trust this repository and my home folder",
+            );
+        assert!(trust_prompt(&home).is_some());
+        // An older copy with No selected, then the latest with Yes.
+        assert!(
+            trust_prompt(&format!("{NEW_PROMPT}{down}"))
+                .unwrap()
+                .yes_selected
+        );
+    }
+
+    #[test]
+    fn the_worktree_question_is_not_the_trust_prompt() {
+        let worktrees = " Trust every worktree listed in this folder, now or later?\n ❯ No\n   Yes, trust every listed worktree\n";
+        assert!(trust_prompt(worktrees).is_none());
+        // Even below a trust prompt already answered.
+        assert!(trust_prompt(&format!("{NEW_PROMPT}{worktrees}")).is_none());
+        // Half drawn: the question, not yet its answers.
+        assert!(trust_prompt(" Trust this folder?\n /home/alex/projets/parser\n").is_none());
     }
 
     #[test]
